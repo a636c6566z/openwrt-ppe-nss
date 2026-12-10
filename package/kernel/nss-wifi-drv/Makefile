@@ -47,6 +47,8 @@ define Build/InstallDev
 	$(INSTALL_DIR) $(1)/usr/include/nss-wifi-drv/linux/soc/qcom
 	$(CP) ./src/include/linux/soc/qcom/nss_wifi.h \
 		$(1)/usr/include/nss-wifi-drv/linux/soc/qcom/
+	$(INSTALL_DIR) $(1)/usr/include/nss-wifi-drv
+	$(CP) ./src/nss_fw.h ./src/nss_transport.h $(1)/usr/include/nss-wifi-drv/
 endef
 
 define KernelPackage/nss-wifi-drv/install

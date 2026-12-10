@@ -29,6 +29,7 @@
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/rhashtable.h>
+#include <linux/rcupdate.h>
 #include <linux/soc/qcom/nss_wifi.h>
 #include <net/flow_offload.h>
 #include <net/netfilter/nf_conntrack.h>
@@ -38,6 +39,7 @@
 #include <net/pkt_cls.h>
 
 #include "nss_drv.h"
+#include "nss_transport.h"
 
 /* Clamp the priority to the range the egress queues express; a higher value
  * selects no distinct queue. The shipped PPE flow back end bounds the same
@@ -147,6 +149,7 @@ static u32 nss_flow_destroy_early;	/* credited before the ack */
 static u32 nss_flow_destroy_late;	/* credited after the ack */
 static u32 nss_flow_destroy_lost;	/* never came */
 #define NSS_FLOW_DYING_TIME	(2 * HZ)
+static nss_flow_notify_cb_t nss_flow_notify_observer;
 static LIST_HEAD(nss_flow_blocks);
 static struct rhashtable nss_flow_table;
 static bool nss_flow_ready;
@@ -179,6 +182,16 @@ struct nss_flow_node {
 	const char *name;
 	u32 iface, type, excep_off;
 	struct nss_cmn_node_stats stats;
+	/* The family words between the common statistics and the exception
+	 * events: create requests, create collisions, creates refused for
+	 * an invalid interface, destroy requests and misses, hash hits and
+	 * reorders, flushes, evictions, ... The first nine sit at the same
+	 * offsets in the IPv4 and IPv6 sync payloads. They say whether the
+	 * rules reached the engine and whether lookups ever hit - which the
+	 * common statistics alone do not.
+	 */
+	u32 spec[24];
+	unsigned int n_spec;
 	unsigned int n;
 	u32 excep[NSS_NODE_EXCEPTIONS_MAX];
 };
@@ -192,10 +205,25 @@ static struct nss_flow_node nss_flow_nodes[] = {
 	  NSS_IPV6_NODE_EXCEPTIONS_OFF },
 };
 
+/* Nodes without a fixed interface number - the tunnel nodes push their
+ * common node statistics as a type 2 sync on the dynamic ifnum they were
+ * allocated. Keeping the running totals per ifnum says from the host side
+ * whether an encapsulating node ever moved a packet, which the fixed-node
+ * table above cannot show.
+ */
+#define NSS_FLOW_XNODE_MAX	16
+#define NSS_TUNIPIP6_STATS_SYNC	2
+struct nss_flow_xnode {
+	u32 iface;
+	u64 rx_packets, tx_packets, rx_bytes, tx_bytes;
+};
+static struct nss_flow_xnode nss_flow_xnodes[NSS_FLOW_XNODE_MAX];
+
 static bool nss_flow_node_sync(u32 iface, const struct nss_cmn_msg *ncm,
 			       u32 len)
 {
 	struct nss_flow_node *nd;
+	unsigned int i;
 	size_t off;
 
 	for (nd = nss_flow_nodes; nd < nss_flow_nodes + ARRAY_SIZE(nss_flow_nodes); nd++) {
@@ -208,10 +236,39 @@ static bool nss_flow_node_sync(u32 iface, const struct nss_cmn_msg *ncm,
 		if (len <= off)
 			return true;
 
-		memcpy(&nd->stats, ncm + 1, sizeof(nd->stats));
+		/* The sync carries what moved since the last one; the driver
+		 * keeps the running total the way the vendor's stats do.
+		 */
+		nd->stats.rx_packets += ((const struct nss_cmn_node_stats *)
+					 (ncm + 1))->rx_packets;
+		nd->stats.rx_bytes += ((const struct nss_cmn_node_stats *)
+					 (ncm + 1))->rx_bytes;
+		nd->stats.tx_packets += ((const struct nss_cmn_node_stats *)
+					 (ncm + 1))->tx_packets;
+		nd->stats.tx_bytes += ((const struct nss_cmn_node_stats *)
+					 (ncm + 1))->tx_bytes;
+		for (i = 0; i < ARRAY_SIZE(nd->stats.rx_dropped); i++)
+			nd->stats.rx_dropped[i] +=
+				((const struct nss_cmn_node_stats *)
+				 (ncm + 1))->rx_dropped[i];
+
+		nd->n_spec = min_t(unsigned int,
+				   (nd->excep_off -
+				    sizeof(struct nss_cmn_node_stats)) / 4,
+				   ARRAY_SIZE(nd->spec));
+		if (len >= sizeof(*ncm) + sizeof(struct nss_cmn_node_stats) +
+					   nd->n_spec * 4) {
+			const u32 *sp = (const u32 *)((const u8 *)ncm +
+						      sizeof(*ncm) +
+						      sizeof(struct nss_cmn_node_stats));
+
+			for (i = 0; i < nd->n_spec; i++)
+				nd->spec[i] += sp[i];
+		}
 		nd->n = min_t(unsigned int, (len - off) / 4,
 			      NSS_NODE_EXCEPTIONS_MAX);
-		memcpy(nd->excep, (const u8 *)ncm + off, nd->n * 4);
+		for (i = 0; i < nd->n; i++)
+			nd->excep[i] += ((const u32 *)((const u8 *)ncm + off))[i];
 		return true;
 	}
 
@@ -540,6 +597,7 @@ int nss_flow_dyn_alloc(struct nss_core *core, u32 type)
 
 	return d.msg.alloc_node.if_num;
 }
+EXPORT_SYMBOL_GPL(nss_flow_dyn_alloc);
 
 void nss_flow_dyn_free(struct nss_core *core, u32 type, int if_num)
 {
@@ -551,6 +609,45 @@ void nss_flow_dyn_free(struct nss_core *core, u32 type, int if_num)
 	d.msg.dealloc_node.if_num = if_num;
 	nss_msg_send(core, &d, sizeof(d));
 }
+EXPORT_SYMBOL_GPL(nss_flow_dyn_free);
+
+void nss_flow_reg_iface(struct nss_core *core, u32 if_num, struct net_device *dev)
+{
+	if (!core || !dev || if_num >= NSS_INTERFACE_MAX)
+		return;
+	dev_hold(dev);
+	rcu_assign_pointer(core->iface[if_num], dev);
+}
+EXPORT_SYMBOL_GPL(nss_flow_reg_iface);
+
+void nss_flow_unreg_iface(struct nss_core *core, u32 if_num)
+{
+	struct net_device *old;
+
+	if (!core || if_num >= NSS_INTERFACE_MAX)
+		return;
+	old = rcu_replace_pointer(core->iface[if_num], NULL, true);
+	if (old)
+		dev_put(old);
+}
+EXPORT_SYMBOL_GPL(nss_flow_unreg_iface);
+
+void nss_flow_reg_rx_cb(struct nss_core *core, u32 if_num, nss_rx_cb_t cb)
+{
+	if (!core || if_num >= NSS_INTERFACE_MAX)
+		return;
+	rcu_assign_pointer(core->rx_cb[if_num], cb);
+}
+EXPORT_SYMBOL_GPL(nss_flow_reg_rx_cb);
+
+void nss_flow_unreg_rx_cb(struct nss_core *core, u32 if_num)
+{
+	if (!core || if_num >= NSS_INTERFACE_MAX)
+		return;
+	RCU_INIT_POINTER(core->rx_cb[if_num], NULL);
+	synchronize_net();
+}
+EXPORT_SYMBOL_GPL(nss_flow_unreg_rx_cb);
 
 static void nss_flow_pppoe_put(struct nss_core *core, struct nss_flow_pppoe *p)
 {
@@ -1411,11 +1508,47 @@ void nss_flow_notify(const struct nss_cmn_msg *ncm, u32 len)
 	struct rhash_head *pos;
 	u32 fp, fb, rp, rb;	/* received from the flow and the return end */
 	u32 i, reason;
+	nss_flow_notify_cb_t cb;
+
+	rcu_read_lock();
+	cb = rcu_dereference(nss_flow_notify_observer);
+	if (cb)
+		cb(ncm, len);
+	rcu_read_unlock();
 
 	m4 = container_of_const(ncm, struct nss_ipv4_msg, cm);
 	m6 = container_of_const(ncm, struct nss_ipv6_msg, cm);
 	if (nss_flow_node_sync(iface, ncm, len))
 		return;
+
+	/* A dynamically numbered node's statistics (the tunnel nodes): the
+	 * type 2 sync carries the common node stats at the payload start.
+	 */
+	if (ncm->type == NSS_TUNIPIP6_STATS_SYNC &&
+	    len >= sizeof(*ncm) + sizeof(struct nss_cmn_node_stats)) {
+		const struct nss_cmn_node_stats *ns =
+			(const struct nss_cmn_node_stats *)
+			((const u8 *)ncm + sizeof(*ncm));
+		struct nss_flow_xnode *xn = NULL;
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(nss_flow_xnodes); i++) {
+			if (nss_flow_xnodes[i].iface == iface) {
+				xn = &nss_flow_xnodes[i];
+				break;
+			}
+			if (!xn && !nss_flow_xnodes[i].iface)
+				xn = &nss_flow_xnodes[i];
+		}
+		if (xn) {
+			xn->iface = iface;
+			xn->rx_packets += ns->rx_packets;
+			xn->tx_packets += ns->tx_packets;
+			xn->rx_bytes += ns->rx_bytes;
+			xn->tx_bytes += ns->tx_bytes;
+		}
+		return;
+	}
 
 	if (iface == NSS_INTERFACE_IPV4) {
 		if (ncm->type != NSS_IPV4_RX_CONN_STATS_SYNC_MSG ||
@@ -1497,6 +1630,19 @@ void nss_flow_notify(const struct nss_cmn_msg *ncm, u32 len)
 			}
 	rcu_read_unlock();
 }
+
+void nss_flow_reg_notify_cb(nss_flow_notify_cb_t cb)
+{
+	rcu_assign_pointer(nss_flow_notify_observer, cb);
+}
+EXPORT_SYMBOL_GPL(nss_flow_reg_notify_cb);
+
+void nss_flow_unreg_notify_cb(void)
+{
+	RCU_INIT_POINTER(nss_flow_notify_observer, NULL);
+	synchronize_rcu();
+}
+EXPORT_SYMBOL_GPL(nss_flow_unreg_notify_cb);
 
 /* Sweep the firmware's connection table for what moved.
  *
@@ -1880,15 +2026,34 @@ void nss_flow_print(struct seq_file *s)
 	seq_putc(s, '\n');
 
 	for (nd = nss_flow_nodes; nd < nss_flow_nodes + ARRAY_SIZE(nss_flow_nodes); nd++) {
-		seq_printf(s, "node %s rx %u tx %u drop %u/%u/%u/%u exceptions",
+		seq_printf(s, "node %s rx %u tx %u drop %u/%u/%u/%u",
 			   nd->name, nd->stats.rx_packets, nd->stats.tx_packets,
 			   nd->stats.rx_dropped[0], nd->stats.rx_dropped[1],
 			   nd->stats.rx_dropped[2], nd->stats.rx_dropped[3]);
+		if (nd->n_spec >= 9)
+			seq_printf(s,
+				   " create %u coll %u inv-if %u dest %u"
+				   " dest-miss %u hits %u reorder %u flush %u"
+				   " evict %u",
+				   nd->spec[0], nd->spec[1], nd->spec[2],
+				   nd->spec[3], nd->spec[4], nd->spec[5],
+				   nd->spec[6], nd->spec[7], nd->spec[8]);
+		seq_puts(s, " exceptions");
 		for (i = 0; i < nd->n; i++)
 			if (nd->excep[i])
 				seq_printf(s, " %d:%u", i, nd->excep[i]);
 		seq_putc(s, '\n');
 	}
+
+	for (i = 0; i < ARRAY_SIZE(nss_flow_xnodes); i++)
+		if (nss_flow_xnodes[i].iface)
+			seq_printf(s,
+				   "xnode %u rx %llu tx %llu rxby %llu txby %llu\n",
+				   nss_flow_xnodes[i].iface,
+				   nss_flow_xnodes[i].rx_packets,
+				   nss_flow_xnodes[i].tx_packets,
+				   nss_flow_xnodes[i].rx_bytes,
+				   nss_flow_xnodes[i].tx_bytes);
 
 	for (i = 0; i < ARRAY_SIZE(nss_flow_rej) && i < nss_flow_rej_seen; i++) {
 		const struct nss_flow_reject_rec *r = &nss_flow_rej[i];

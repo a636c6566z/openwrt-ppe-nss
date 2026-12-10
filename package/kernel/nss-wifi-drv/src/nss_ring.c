@@ -158,13 +158,18 @@ static bool nss_data_recv(struct nss_core *core, struct napi_struct *napi,
 {
 	u32 end = (u32)desc->payload_offs + desc->payload_len;
 	struct net_device *dev;
+	nss_rx_cb_t cb;
 
 	if (desc->buffer_type != NSS_N2H_BUFFER_PACKET ||
 	    desc->interface_num >= NSS_INTERFACE_MAX)
 		return false;
 
 	dev = rcu_dereference_bh(core->iface[desc->interface_num]);
-	if (!dev || end > NSS_EMPTY_BUFFER_ALLOC || desc->payload_len < ETH_HLEN)
+	if (!dev) {
+		core->rx_drop_nODEV[desc->interface_num]++;
+		return false;
+	}
+	if (end > NSS_EMPTY_BUFFER_ALLOC || desc->payload_len < ETH_HLEN)
 		return false;
 
 	/* The unmap uses the descriptor's own address, never one cached in the
@@ -178,6 +183,19 @@ static bool nss_data_recv(struct nss_core *core, struct napi_struct *napi,
 	skb_put(skb, desc->payload_len);
 	if (nss_wifili_rx_80211(desc->interface_num, dev, skb, napi))
 		return true;
+
+	/* A registered per-interface callback (the tunnel nodes) takes the raw
+	 * frame before eth_type_trans(): the firmware's tunnel exceptions are
+	 * bare IP, which the Ethernet path below would misparse.
+	 */
+	rcu_read_lock();
+	cb = rcu_dereference(core->rx_cb[desc->interface_num]);
+	if (cb) {
+		cb(dev, skb, napi);
+		rcu_read_unlock();
+		return true;
+	}
+	rcu_read_unlock();
 
 	nss_eth_deliver(napi, desc->interface_num, dev, skb);
 
@@ -399,6 +417,7 @@ int nss_data_send(struct nss_core *core, struct sk_buff *skb, u32 if_num,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(nss_data_send);
 
 /* Keep every line the firmware writes, not just the last ringful.
  *
