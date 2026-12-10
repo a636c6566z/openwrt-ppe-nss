@@ -60,8 +60,17 @@ struct nss_cmn_node_stats {
 #define NSS_DYNAMIC_INTERFACE_MAX		2
 
 enum nss_dynamic_interface_type {
+	NSS_DYNAMIC_INTERFACE_TYPE_TUNIPIP6_INNER = 3,
+	NSS_DYNAMIC_INTERFACE_TYPE_TUNIPIP6_OUTER = 4,
 	NSS_DYNAMIC_INTERFACE_TYPE_VAP = 6,
 	NSS_DYNAMIC_INTERFACE_TYPE_PPPOE = 8,
+	/* The firmware's bridge node type: the vendor firmware (FW 11.4)
+	 * carries the WAN-side nexthop as the ae id of the bridge above
+	 * the member port, and the vendor ECM registers every bridge
+	 * through this type. Value from the vendor enum / vendor
+	 * dynamic_if type_names.
+	 */
+	NSS_DYNAMIC_INTERFACE_TYPE_BRIDGE = 16,
 	NSS_DYNAMIC_INTERFACE_TYPE_VLAN = 17,
 	NSS_DYNAMIC_INTERFACE_TYPE_WIFILI_INTERNAL = 19,
 	NSS_DYNAMIC_INTERFACE_TYPE_GENERIC_REDIR_N2H = 32,
@@ -88,6 +97,39 @@ struct nss_dynamic_interface_msg {
 		struct nss_dynamic_interface_alloc_node_msg alloc_node;
 		struct nss_dynamic_interface_dealloc_node_msg dealloc_node;
 	} msg;
+};
+
+/* TUNIPIP6 (IPv4-in-IPv6) tunnel interfaces. The firmware builds and removes
+ * the outer IPv6 header for a pair of nodes: an inner (encapsulating) node and
+ * an outer (decapsulating) node, cross-referenced through sibling_if_num. A
+ * connection rule for the inner IPv4 flow names the inner node; the encap node
+ * performs the encapsulation from the rule plus the tunnel endpoints. Message
+ * numbers and the create payload follow the vendor NSS tunipip6 ABI (FW 11.4).
+ */
+
+#define NSS_TUNIPIP6_TX_ENCAP_IF_CREATE		0
+#define NSS_TUNIPIP6_TX_DECAP_IF_CREATE		1
+#define NSS_TUNIPIP6_STATS_SYNC			2
+#define NSS_TUNIPIP6_FMR_RULE_ADD		3
+#define NSS_TUNIPIP6_FMR_RULE_DEL		4
+#define NSS_TUNIPIP6_FMR_RULE_FLUSH		5
+#define NSS_TUNIPIP6_BMR_RULE_ADD		6
+#define NSS_TUNIPIP6_BMR_RULE_DEL		7
+#define NSS_TUNIPIP6_TUNNEL_MAX			32
+
+struct nss_tunipip6_create_msg {
+	u32 saddr[4];					/* tunnel source IPv6 */
+	u32 daddr[4];					/* tunnel destination IPv6 */
+	u32 flowlabel;					/* IPv6 flow label */
+	u32 flags;					/* additional tunnel flags */
+	u32 sibling_if_num;					/* the paired node */
+	u8 hop_limit;					/* IPv6 hop limit */
+	u8 draft03;					/* MAP-E draft03 */
+	u8 ttl_inherit;					/* IPv4 TTL to hop limit */
+	u8 tos_inherit;					/* inherit IPv4 ToS */
+	u8 frag_id_update;					/* update IPv4 frag id */
+	u8 reserved[3];
+	u32 fmr_max;					/* max FMRs */
 };
 
 /* Generic interface messages, understood by every node. */

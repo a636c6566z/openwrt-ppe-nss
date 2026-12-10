@@ -36,6 +36,12 @@
 
 #include "nss_drv.h"
 
+/* The NSS core this driver runs, published to a separate tunnel module through
+ * nss_wifi_core_get() and the transport helpers it exports. One core is driven
+ * (core 0); a second is refused in nss_probe().
+ */
+static struct nss_core *nss_wifi_core;
+
 /* Core control registers, in the "nphys" range. */
 #define NSS_CORE_RESET_CTRL		0x0004
 #define NSS_CORE_BAR			0x0008
@@ -1197,6 +1203,10 @@ static int nss_rx_show(struct seq_file *s, void *unused)
 			seq_printf(s, "interface %d: %llu\n", i,
 				   core->rx_iface[i]);
 
+	for (i = 0; i < NSS_INTERFACE_MAX; i++)
+		if (core->rx_drop_nODEV[i])
+			seq_printf(s, "drop_nODEV %d: %llu\n", i, core->rx_drop_nODEV[i]);
+
 	seq_printf(s, "notify: %llu link-desc seen: %llu returned: %llu tx: %llu done: %llu\n",
 		   core->notify, atomic64_read(&core->link_desc_seen),
 		   core->link_desc_returned, core->tx_posted,
@@ -1539,6 +1549,7 @@ static int nss_probe(struct platform_device *pdev)
 	nss_wifili_bind(core);
 	nss_flow_bind(core);
 	nss_mc_bind(core);
+	nss_wifi_core = core;
 	nss_redir_bind(core);
 
 	core->debugfs = debugfs_create_dir(dev_name(dev), NULL);
@@ -1575,6 +1586,7 @@ static void nss_remove(struct platform_device *pdev)
 {
 	struct nss_core *core = platform_get_drvdata(pdev);
 
+	nss_wifi_core = NULL;
 	nss_wifili_bind(NULL);
 	nss_flow_bind(NULL);
 	nss_mc_bind(NULL);
@@ -1591,6 +1603,21 @@ static void nss_remove(struct platform_device *pdev)
 	dev_put(core->conduit);
 	nss_clocks_disable(core);
 }
+
+/* The core a separate tunnel module talks to. Read it fresh per use: it is
+ * cleared before core 0 goes away, so a caller never holds it across removal.
+ */
+struct nss_core *nss_wifi_core_get(void)
+{
+	return nss_wifi_core;
+}
+EXPORT_SYMBOL_GPL(nss_wifi_core_get);
+
+struct device *nss_wifi_dev_get(void)
+{
+	return nss_wifi_core ? nss_wifi_core->dev : NULL;
+}
+EXPORT_SYMBOL_GPL(nss_wifi_dev_get);
 
 static const struct of_device_id nss_of_match[] = {
 	{ .compatible = "qcom,nss" },
