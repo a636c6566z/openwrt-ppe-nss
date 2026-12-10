@@ -1,0 +1,69 @@
+From: himalock <dev.clef@gmail.com>
+Date: Tue, 9 Dec 2026 09:50:00 +0900
+Subject: ip6_tunnel: resolve inner-v4 forward paths in ipip6
+
+The flow table resolves the egress path of a connection by walking the
+forward path of its destination device. For a tunnel that walk ends in
+ip6_tnl_fill_forward_path(), which resolved only an IPv6 packet: it
+refused any other ether type, recorded the inner protocol as IPv6
+unconditionally, and handed the walk on to the underlay device with an
+all-zero hardware address.
+
+An IPv4 packet riding an ipip6 tunnel -- the DS-Lite case -- therefore
+failed the walk twice over: at the ether-type check, and again at the
+underlay, because a bridge picks its egress port through the FDB and
+found no entry for the zero address. The connection never reached the
+flow table and no hardware was ever offered it.
+
+Accept the ether type the tunnel actually carries (IPv4 for a tunnel
+whose protocol is IPPROTO_IPIP), record that inner protocol, and resolve
+the underlay's next-hop address for the walk, so that such a connection
+resolves like any other. A tunnel whose inner protocol is IPv6 (ip6ip6)
+already resolved: the ether-type check accepted IPv6 and recorded it
+unconditionally, so only the IPv4-in-IPv6 case is new here.
+
+Signed-off-by: himalock <dev.clef@gmail.com>
+---
+--- a/net/ipv6/ip6_tunnel.c
++++ b/net/ipv6/ip6_tunnel.c
+@@ -2012,9 +2012,15 @@
+ 	struct ip6_tnl *t = netdev_priv(ctx->dev);
+ 	struct dst_entry *dst;
+ 	struct flowi6 fl6;
++	u8 inner_proto;
+ 	int err;
+ 
+-	if (ctx->ether_type != cpu_to_be16(ETH_P_IPV6))
++	if (ctx->ether_type == cpu_to_be16(ETH_P_IPV6))
++		inner_proto = IPPROTO_IPV6;
++	else if (ctx->ether_type == cpu_to_be16(ETH_P_IP) &&
++		 t->parms.proto == IPPROTO_IPIP)
++		inner_proto = IPPROTO_IPIP;
++	else
+ 		return -EOPNOTSUPP;
+ 
+ 	if (t->parms.flags & (IP6_TNL_F_USE_ORIG_TCLASS |
+@@ -2037,10 +2050,22 @@
+ 		path->type = DEV_PATH_TUN;
+ 		path->tun.src_v6 = fl6.saddr;
+ 		path->tun.dst_v6 = fl6.daddr;
+-		path->tun.inner_proto = IPPROTO_IPV6;
++		path->tun.inner_proto = inner_proto;
+ 		path->tun.dst = dst;
+ 		path->dev = ctx->dev;
+ 		ctx->dev = dst->dev;
++
++		{
++			struct neighbour *n = dst_neigh_lookup(dst, &fl6.daddr);
++
++			if (n) {
++				read_lock_bh(&n->lock);
++				if (n->nud_state & NUD_VALID)
++					ether_addr_copy(ctx->daddr, n->ha);
++				read_unlock_bh(&n->lock);
++				neigh_release(n);
++			}
++		}
+ 	}
+ 
+ 	err = dst->error;
