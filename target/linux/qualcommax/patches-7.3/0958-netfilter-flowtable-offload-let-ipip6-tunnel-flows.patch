@@ -1,0 +1,39 @@
+From: himalock <dev.clef@gmail.com>
+Date: Wed, 10 Dec 2026 04:55:00 +0900
+Subject: netfilter: flowtable: let ipip6 flows reach hw backends
+
+nf_flow_offload_unsupported() rejects every flow whose tuple carries
+tunnel information (tun_num != 0), silently dropping it before an
+offload work item is even queued. That also blocks IPv4 riding an ipip6
+tunnel -- the DS-Lite / MAP-E carrier case -- from ever being offered to
+a hardware backend, even though the NSS firmware carries such
+connections through its tunipip6 nodes once the tunnel owner claims
+them.
+
+Narrow the rejection to tunnels that have no hardware backend: keep
+rejecting tunneled flows whose inner protocol is not IPPROTO_IPIP, but
+let IPv4-in-IPv6 flows through so the tunnel owner (the nss-tun ipip6
+driver) can claim them. Flows without tunnel information are unaffected.
+
+Signed-off-by: himalock <dev.clef@gmail.com>
+---
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -1104,9 +1104,14 @@
+ 
+ static bool nf_flow_offload_unsupported(struct flow_offload *flow)
+ {
+-	if (flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.tun_num ||
+-	    flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.tun_num)
+-		return true;
++	struct flow_offload_tuple *tuple;
++	int dir;
++
++	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
++		tuple = &flow->tuplehash[dir].tuple;
++		if (tuple->tun_num && tuple->tun.inner_proto != IPPROTO_IPIP)
++			return true;
++	}
+ 
+ 	return false;
+ }
