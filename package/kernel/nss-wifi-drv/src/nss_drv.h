@@ -378,6 +378,8 @@ struct nss_core_load {
 	u64 discarded;
 	u64 total;		/* every kept report's load, summed */
 };
+typedef void (*nss_rx_cb_t)(struct net_device *dev, struct sk_buff *skb,
+			    struct napi_struct *napi);
 
 struct nss_core {
 	struct device *dev;
@@ -446,6 +448,8 @@ struct nss_core {
 	struct nss_msg msg;
 	struct net_device __rcu *iface[NSS_INTERFACE_MAX];
 	u64 rx_iface[NSS_INTERFACE_MAX];
+	u64 rx_drop_nODEV[NSS_INTERFACE_MAX];
+	nss_rx_cb_t rx_cb[NSS_INTERFACE_MAX];
 	struct nss_msg_seen seen[NSS_MSG_SEEN_MAX];
 	struct nss_ext_seen ext[4];
 	u8 ext_seen;

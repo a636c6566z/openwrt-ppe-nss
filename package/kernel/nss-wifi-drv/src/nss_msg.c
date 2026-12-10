@@ -226,17 +226,20 @@ int nss_msg_transact(struct nss_core *core, void *msg, size_t len, size_t room)
 {
 	return nss_msg_xact(core, msg, len, room, false);
 }
+EXPORT_SYMBOL_GPL(nss_msg_transact);
 
 int nss_msg_send(struct nss_core *core, void *msg, size_t len)
 {
 	return nss_msg_xact(core, msg, len, len, false);
 }
+EXPORT_SYMBOL_GPL(nss_msg_send);
 
 /* For a sender that judges the refusal itself. */
 int nss_msg_send_quiet(struct nss_core *core, void *msg, size_t len)
 {
 	return nss_msg_xact(core, msg, len, len, true);
 }
+EXPORT_SYMBOL_GPL(nss_msg_send_quiet);
 
 /* Whether the firmware has a node of this kind to give, and what it calls it.
  * A type it does not implement is refused at allocation, which is the cheapest
