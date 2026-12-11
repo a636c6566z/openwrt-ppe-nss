@@ -1976,7 +1976,7 @@ void nss_flow_print(struct seq_file *s)
 	for (i = 0; i < ARRAY_SIZE(nss_flow_xnodes); i++)
 		if (nss_flow_xnodes[i].iface)
 			seq_printf(s,
-				   "xnode %u rx %llu tx %llu rxby %llu txby %llu\n",
+				   "xnode %u rx_pkts %llu tx_pkts %llu rx_bytes %llu tx_bytes %llu\n",
 				   nss_flow_xnodes[i].iface,
 				   nss_flow_xnodes[i].rx_packets,
 				   nss_flow_xnodes[i].tx_packets,
