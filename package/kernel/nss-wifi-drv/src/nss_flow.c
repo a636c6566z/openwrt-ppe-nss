@@ -163,12 +163,13 @@ enum nss_flow_reject {
 	NSS_FLOW_REJECT_NO_MAC,
 	NSS_FLOW_REJECT_NO_CT,
 	NSS_FLOW_REJECT_FIRMWARE,
+	NSS_FLOW_REJECT_TUNNEL,
 	NSS_FLOW_REJECT_MAX,
 };
 
 static const char *const nss_flow_reject_name[] = {
 	"not-ours", "key", "interface", "action", "no-mac", "no-ct",
-	"firmware",
+	"firmware", "tunnel",
 };
 
 static u32 nss_flow_pushed, nss_flow_bound, nss_flow_reject[NSS_FLOW_REJECT_MAX];
@@ -1147,6 +1148,19 @@ static int nss_flow_replace(struct nss_core *core, struct flow_cls_offload *f)
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC))
 		return nss_flow_reject_at(NSS_FLOW_REJECT_KEY, -EOPNOTSUPP, f, 0);
 
+	/* An inner-v4 connection riding an ipip6 tunnel is the tunnel
+	 * driver's rule to build, not this one's: the rule builder here has
+	 * no field for a tunnel, and the offer's egress is the tunnel, which
+	 * names no next hop. Taking such a flow would install a rule that
+	 * bypasses the tunnel's inner node and black-hole the connection, so
+	 * refuse it and leave it to the software path. Either direction may
+	 * be the one whose egress crossed the tunnel.
+	 */
+	if (flow->tuplehash[dir].tuple.tun_num ||
+	    flow->tuplehash[!dir].tuple.tun_num)
+		return nss_flow_reject_at(NSS_FLOW_REJECT_TUNNEL, -EOPNOTSUPP,
+					   f, 0);
+
 	e = rhashtable_lookup_fast(&nss_flow_table, &key, nss_flow_ht_params);
 	if (!e) {
 		/* Only a connection a station or a modem is one end of
@@ -1281,6 +1295,14 @@ bool nss_flow_takes(struct flow_cls_offload *f)
 	struct nss_flow_why w;
 	u32 priority, mtu;
 	int i;
+
+	/* An inner-v4 connection riding an ipip6 tunnel is the tunnel
+	 * driver's rule to build, not this one's; see nss_flow_replace().
+	 * Refuse it at the gate so the firmware is never steered a direction
+	 * of a connection it holds no rule for.
+	 */
+	if (t->tun_num || flow->tuplehash[!dir].tuple.tun_num)
+		return false;
 
 	if (!core || !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC) ||
 	    nss_flow_parse_dir(core, &d[dir], &priority, f, &w))
