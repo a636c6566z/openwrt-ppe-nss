@@ -54,6 +54,8 @@ endef
 define KernelPackage/nss-wifi-drv/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d
 	$(INSTALL_CONF) ./files/nss-wifi.config $(1)/etc/config/nss-wifi
+	sed -i "s/option firmware '[^']*'/option firmware '$(if $(CONFIG_NSS_FIRMWARE_VERSION_11_4),11.4,12.5)'/" \
+		$(1)/etc/config/nss-wifi
 	$(INSTALL_BIN) ./files/nss-wifi.init $(1)/etc/init.d/nss-wifi
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/nss-wifi.uci-defaults $(1)/etc/uci-defaults/90-nss-wifi-flowtable
