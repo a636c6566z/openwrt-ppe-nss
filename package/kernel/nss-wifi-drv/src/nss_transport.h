@@ -86,4 +86,6 @@ int nss_data_send(struct nss_core *core, struct sk_buff *skb, u32 if_num,
  */
 #define NSS_H2N_FLAG_VIRTUAL_BUFFER	0x2000
 
+int nss_flow_ifnum(struct nss_core *core, int ifindex, u32 *mtu);
+
 #endif /* __NSS_TRANSPORT_H */
