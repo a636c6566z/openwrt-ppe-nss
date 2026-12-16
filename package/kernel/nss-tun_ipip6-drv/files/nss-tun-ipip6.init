@@ -1,0 +1,27 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: Dual BSD/GPL
+# Bring up the NSS IPIP6 tunnel offload once the NSS core is available.
+#
+# nss-wifi (START=19) boots the NSS core and loads its host driver; this
+# service runs after it so the tunnel driver finds a booted core when it
+# builds each tunnel's inner/outer node pair. The module registers a netdev
+# notifier, so an ip6tnl device that is already up gets its node pair at load
+# time, and one that netifd brings up later (S20network) gets it on NETDEV_UP.
+# Without this service the driver has to be inserted by hand after every boot.
+
+START=20
+USE_PROCD=1
+
+start_service() {
+	modprobe nss_tun_ipip6_drv 2>/dev/null
+
+	# Default config:
+	#   ce_walk=1             page the CE table with type-7 messages
+	#   ce_walk_period_ms=100 delay between CE-table sweeps
+	#   destroy_defer=1       drop the host rule without DESTROY; the
+	#                         firmware ages the CE out
+	# These match the compiled-in defaults and are written on every boot.
+	echo 1 > /sys/module/nss_tun_ipip6_drv/parameters/ce_walk
+	echo 100 > /sys/module/nss_tun_ipip6_drv/parameters/ce_walk_period_ms
+	echo 1 > /sys/module/nss_tun_ipip6_drv/parameters/destroy_defer
+}
