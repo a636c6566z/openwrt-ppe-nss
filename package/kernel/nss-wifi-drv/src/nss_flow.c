@@ -390,6 +390,7 @@ int nss_flow_ifnum(struct nss_core *core, int ifindex, u32 *mtu)
 
 	return -ENODEV;
 }
+EXPORT_SYMBOL_GPL(nss_flow_ifnum);
 
 static bool nss_flow_is_wireless(int ifindex)
 {
