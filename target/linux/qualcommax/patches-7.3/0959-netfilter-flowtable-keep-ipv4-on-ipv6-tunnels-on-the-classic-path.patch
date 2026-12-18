@@ -1,0 +1,64 @@
+From: himalock <dev.clef@gmail.com>
+Date: Thu, 18 Dec 2026 12:55:00 +0900
+Subject: netfilter: flowtable: keep IPv4-on-IPv6-tunnels on the classic path
+
+The flowtable software path cannot rebuild the encap of an IPv4 flow that
+rides an IPv6 tunnel: nf_flow_tunnel_ipip_push() builds the IPv4 header
+from tun.src_v4/dst_v4 while nft_dev_forward_path() stored an ip6tnl
+tunnel's endpoints in tun.src_v6/dst_v6, and the direct xmit path queues
+the frame with the tuple's zero Ethernet destination, bypassing
+ip6_tnl_start_xmit(). No software push builds IPv4-in-IPv6: net/ipv4/ipip.c
+is IPv4-in-IPv4 and nf_flow_tunnel_v6_push() is IPv6-in-IPv6. The generic
+hardware path needs an lwtstate, which an ip6tnl device does not carry.
+
+A direction that cannot be expressed in a firmware rule - one end has no
+firmware interface number, as a bridge does - is still claimed by the
+flowtable. Return NF_ACCEPT for the direction that needs the encap: the
+classic path resolves it through the route to the tunnel device, while
+the reply direction, whose packets reach the router already decapsulated,
+keeps being delivered by the flowtable. A flow with a firmware rule is
+untouched. The entry is not refreshed by these packets: it expires at its
+timeout and is re-added by the next offload, a slower re-offer in exchange
+for no lost packet.
+
+Fixes: d30301ba4b07 ("netfilter: flowtable: Add IPIP tx sw acceleration")
+
+Signed-off-by: himalock <dev.clef@gmail.com>
+---
+ net/netfilter/nf_flow_table_ip.c | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -867,6 +867,21 @@
+ 	return nf_flow_queue_xmit(state->net, skb, &xmit);
+ }
+
++static bool nf_flow_ip4_on_v6_tunnel(struct flow_offload_tuple_rhash *tuplehash)
++{
++	enum flow_offload_tuple_dir dir = tuplehash->tuple.dir;
++	struct flow_offload *flow;
++	struct flow_offload_tuple *other;
++
++	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
++	other = &flow->tuplehash[!dir].tuple;
++
++	return other->tun_num &&
++	       other->tun.inner_proto == IPPROTO_IPIP &&
++	       tuplehash->tuple.dst_cache &&
++	       tuplehash->tuple.dst_cache->ops->family == AF_INET6;
++}
++
+ unsigned int
+ nf_flow_offload_ip_hook(void *priv, struct sk_buff *skb,
+ 			const struct nf_hook_state *state)
+@@ -888,6 +903,9 @@
+ 	if (!tuplehash)
+ 		return NF_ACCEPT;
+
++	if (nf_flow_ip4_on_v6_tunnel(tuplehash))
++		return NF_ACCEPT;
++
+ 	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb);
+ 	if (ret < 0)
+ 		return NF_DROP;
