@@ -6,13 +6,15 @@ console log survive a reboot. Primary crash-forensics channel on
 devices without serial console access.
 
 Based on qosmio/openwrt-ipq 0911-arm64-dts-qcom-ipq8074-add-ramoops.patch,
-with console-size added to capture the full boot console log.
+with console-size added to capture the full boot console log, a larger
+dmesg record so one panic backtrace fits in a single record, and ECC so a
+record stays readable when a reset leaves part of the buffer damaged.
 
 Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/arch/arm64/boot/dts/qcom/ipq8074.dtsi
 +++ b/arch/arm64/boot/dts/qcom/ipq8074.dtsi
-@@ -275,6 +275,14 @@
+@@ -275,6 +275,15 @@
  			no-map;
  			reg = <0x0 0x51000000 0x0 0x100000>;
  		};
@@ -21,8 +23,9 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +			compatible = "ramoops";
 +			reg = <0x0 0x51200000 0x0 0x100000>;
 +			no-map;
-+			record-size = <0x1000>;
++			record-size = <0x4000>;
 +			console-size = <0x40000>;
++			ecc-size = <16>;
 +		};
  	};
  
