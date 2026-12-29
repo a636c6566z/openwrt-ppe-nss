@@ -202,21 +202,23 @@
 	pinctrl-0 = <&mdio_pins>;
 	pinctrl-names = "default";
 	/*
-	 * RESET pins of phy chips
-	 *
 	 * WXR-5950AX12 has 2x RESET pins for QCA8075 and AQR113C.
-	 * The pin of QCA8075 is for the chip and not phys in the chip, the
-	 * pin of AQR113C is for 2x chips. So both pins are not appropriate
-	 * to declare them as reset-gpios in phy nodes.
-	 * Multiple entries in reset-gpios of mdio may not be supported, but
-	 * leave the following as-is to show that the those reset pin exists.
+	 * The QCA8075 pin resets the chip and not the PHYs inside it, so it
+	 * belongs to the MDIO bus reset. The AQR113C pin is shared by two
+	 * chips, so declare it once on the first PHY; the shared line is then
+	 * pulsed before that PHY is configured and resets both chips. Because
+	 * the line is owned by ethernet-phy@0, a probe failure, unbind or
+	 * detach of that device asserts it and also resets ethernet-phy@8
+	 * (LAN1).
 	 */
-	reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>, /* QCA8075 RESET */
-		      <&tlmm 63 GPIO_ACTIVE_LOW>; /* AQR113C RESET (2x) */
+	reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>; /* QCA8075 RESET */
 
 	aqr113c_1: ethernet-phy@0 {
 		compatible = "ethernet-phy-ieee802.3-c45";
 		reg = <0x0>;
+		reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>; /* AQR113C RESET (2x) */
+		reset-assert-us = <100000>;
+		reset-deassert-us = <250000>;
 	};
 
 	aqr113c_2: ethernet-phy@8 {
